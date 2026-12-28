@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Name Search</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 520px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+    }
+    form {
+      display: flex;
+      gap: 0.5rem;
+      margin: 0.75rem 0 1rem;
+    }
+    input[type="search"] {
+      flex: 1;
+      padding: 0.6rem 0.75rem;
+      font-size: 1rem;
+    }
+    button {
+      padding: 0.6rem 1rem;
+      font-size: 1rem;
+      cursor: pointer;
+    }
+    ul {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    li {
+      padding: 0.5rem 0.25rem;
+      border-bottom: 1px solid #e5e7eb;
+    }
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Name Search</h1>
+
+    <search>
+      <form id="search-form" action="/search" method="get">
+        <label for="name-input" class="hidden">Search by name</label>
+        <input
+          id="name-input"
+          name="q"
+          type="search"
+          placeholder="Type a name..."
+          autocomplete="off"
+        />
+        <button type="submit">Search</button>
+      </form>
+    </search>
+
+    <ul id="name-list">
+      <li>Alice Johnson</li>
+      <li>Bob Smith</li>
+      <li>Charlie Davis</li>
+      <li>Diana Patel</li>
+      <li>Ethan Chen</li>
+    </ul>
+    <p id="empty-state" class="hidden">No matching names.</p>
+  </main>
+
+  <script>
+    const form = document.getElementById("search-form");
+    const input = document.getElementById("name-input");
+    const items = Array.from(document.querySelectorAll("#name-list li"));
+    const emptyState = document.getElementById("empty-state");
+
+    function filterNames() {
+      const query = input.value.trim().toLowerCase();
+      let visibleCount = 0;
+
+      for (const item of items) {
+        const match = item.textContent.toLowerCase().includes(query);
+        item.classList.toggle("hidden", !match);
+        if (match) visibleCount += 1;
+      }
+
+      emptyState.classList.toggle("hidden", visibleCount > 0);
+    }
+
+    input.addEventListener("input", filterNames);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      filterNames();
+    });
+  </script>
+</body>
+</html>
