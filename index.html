@@ -9,6 +9,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
   <!-- PDF.js สำหรับอ่านไฟล์ PDF ภายในเบราว์เซอร์ -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- Tesseract.js สำหรับสแกน OCR ภาษาไทยกรณีไฟล์เป็นภาพสแกน -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <style>
     :root {
       --bg: #fff7f2;
@@ -27,6 +29,9 @@
       --miss-bg: #fff1f2;
       --miss-border: #fecdd3;
       --miss-text: #9f1239;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --warn-text: #92400e;
       --shadow: 0 12px 32px -12px rgba(234, 88, 12, 0.16);
       --radius: 20px;
     }
@@ -195,6 +200,30 @@
       color: var(--muted);
     }
 
+    .file-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    /* OCR Notice Box */
+    .ocr-notice {
+      display: none;
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+
+    .ocr-notice.show {
+      display: block;
+    }
+
     /* Progress Bar */
     .progress-wrap {
       display: none;
@@ -243,13 +272,18 @@
       white-space: nowrap;
     }
 
+    .btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
     .btn-primary {
       background: linear-gradient(135deg, #fb923c, #f97316);
       color: #ffffff;
       box-shadow: 0 6px 16px -6px rgba(249, 115, 22, 0.55);
     }
 
-    .btn-primary:hover {
+    .btn-primary:hover:not(:disabled) {
       background: linear-gradient(135deg, #f97316, #ea580c);
     }
 
@@ -259,7 +293,7 @@
       border: 1px solid var(--border-strong);
     }
 
-    .btn-soft:hover {
+    .btn-soft:hover:not(:disabled) {
       background: var(--primary-soft);
     }
 
@@ -269,7 +303,7 @@
       border: 1px solid #fecdd3;
     }
 
-    .btn-danger:hover {
+    .btn-danger:hover:not(:disabled) {
       background: #ffe4e6;
     }
 
@@ -557,13 +591,20 @@
 
       <div class="file-bar" id="fileBar">
         <div class="file-meta">
-          <span style="font-size:20px;">✅</span>
+          <span style="font-size:20px;" id="fileStatusIcon">✅</span>
           <div style="min-width:0;">
             <div class="file-name" id="fileNameText">-</div>
             <div class="file-stats" id="fileStatsText">-</div>
           </div>
         </div>
-        <button class="btn btn-danger" id="clearFileBtn" type="button">🗑️ ลบรายชื่อ / ล้างไฟล์</button>
+        <div class="file-actions">
+          <button class="btn btn-soft" id="ocrBtn" type="button" style="display:none;">🔍 สแกน OCR ภาษาไทย</button>
+          <button class="btn btn-danger" id="clearFileBtn" type="button">🗑️ ลบรายชื่อ / ล้างไฟล์</button>
+        </div>
+      </div>
+
+      <div class="ocr-notice" id="ocrNotice">
+        ⚠️ <strong>ไม่พบชั้นข้อความในไฟล์ PDF นี้ (0 บรรทัดข้อมูล)</strong> — ไฟล์นี้อาจเป็นไฟล์สแกนที่เป็นรูปภาพล้วน กดปุ่ม <strong>"🔍 สแกน OCR ภาษาไทย"</strong> ด้านบนเพื่ออ่านข้อความจากรูปภาพทีละช่วงหน้าได้ครับ (แนะนำครั้งละ 5–10 หน้าเพื่อให้มือถือไม่ค้าง)
       </div>
     </section>
 
@@ -629,6 +670,8 @@
 
     let extractedPages = []; // [{ pageNum, lines: [], fullText }]
     let currentFileName = '';
+    let pdfDocInstance = null;
+    let isOcrRunning = false;
 
     const dropzone = document.getElementById('dropzone');
     const pdfFileInput = document.getElementById('pdfFileInput');
@@ -636,8 +679,11 @@
     const progressFill = document.getElementById('progressFill');
     const progressText = document.getElementById('progressText');
     const fileBar = document.getElementById('fileBar');
+    const fileStatusIcon = document.getElementById('fileStatusIcon');
     const fileNameText = document.getElementById('fileNameText');
     const fileStatsText = document.getElementById('fileStatsText');
+    const ocrBtn = document.getElementById('ocrBtn');
+    const ocrNotice = document.getElementById('ocrNotice');
     const clearFileBtn = document.getElementById('clearFileBtn');
     const searchInput = document.getElementById('searchInput');
     const searchClearBtn = document.getElementById('searchClearBtn');
@@ -656,7 +702,7 @@
       const t = document.getElementById('toast');
       t.textContent = msg;
       t.classList.add('show');
-      setTimeout(() => t.classList.remove('show'), 2200);
+      setTimeout(() => t.classList.remove('show'), 2400);
     }
 
     function escapeHtml(str) {
@@ -687,7 +733,7 @@
       return safe;
     }
 
-    // จัดกลุ่ม item ที่มีค่าพิกัด Y ใกล้กันให้อยู่บรรทัดเดียวกัน (อ่านตาราง PDF ภาษาไทยได้แม่นยำขึ้น)
+    // จัดกลุ่ม item ที่มีค่าพิกัด Y ใกล้กันให้อยู่บรรทัดเดียวกัน
     function extractLinesFromTextContent(items) {
       const rows = [];
       items.forEach(item => {
@@ -719,8 +765,11 @@
 
       currentFileName = file.name;
       extractedPages = [];
+      pdfDocInstance = null;
       statusBanner.classList.remove('show', 'found', 'not-found');
       fileBar.classList.remove('show');
+      ocrNotice.classList.remove('show');
+      ocrBtn.style.display = 'none';
       progressWrap.classList.add('show');
       progressFill.style.width = '5%';
       progressText.textContent = 'กำลังเปิดไฟล์ PDF...';
@@ -728,6 +777,7 @@
       try {
         const arrayBuffer = await file.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        pdfDocInstance = pdf;
         const totalPages = pdf.numPages;
         let totalLines = 0;
 
@@ -736,11 +786,13 @@
           const content = await page.getTextContent();
           const lines = extractLinesFromTextContent(content.items);
           totalLines += lines.length;
-          extractedPages.push({
-            pageNum,
-            lines,
-            fullText: lines.join('\n')
-          });
+          if (lines.length > 0) {
+            extractedPages.push({
+              pageNum,
+              lines,
+              fullText: lines.join('\n')
+            });
+          }
 
           const pct = Math.round((pageNum / totalPages) * 100);
           progressFill.style.width = pct + '%';
@@ -750,29 +802,138 @@
         progressWrap.classList.remove('show');
         fileBar.classList.add('show');
         fileNameText.textContent = currentFileName;
-        fileStatsText.textContent = `${totalPages} หน้า • ${totalLines.toLocaleString()} บรรทัดข้อมูล • พร้อมค้นหาแล้ว`;
+
+        if (totalLines === 0) {
+          fileStatusIcon.textContent = '⚠️';
+          fileStatsText.textContent = `${totalPages} หน้า • 0 บรรทัดข้อมูล (ไฟล์สแกนภาพ)`;
+          ocrBtn.style.display = 'inline-flex';
+          ocrNotice.classList.add('show');
+          resultsContainer.innerHTML = `
+            <div class="empty-state">
+              ⚠️ ไฟล์นี้มี <strong>${totalPages} หน้า</strong> แต่ไม่พบข้อความที่ค้นหาได้ (เป็นไฟล์ภาพสแกน)<br/>
+              กดปุ่ม <strong>"🔍 สแกน OCR ภาษาไทย"</strong> ด้านบนเพื่ออ่านข้อความทีละช่วงหน้าได้เลยครับ
+            </div>
+          `;
+          showToast('ไม่พบข้อความ — สามารถกดสแกน OCR ได้ครับ');
+        } else {
+          fileStatusIcon.textContent = '✅';
+          fileStatsText.textContent = `${totalPages} หน้า • ${totalLines.toLocaleString()} บรรทัดข้อมูล • พร้อมค้นหาแล้ว`;
+          ocrBtn.style.display = 'none';
+          if (searchInput.value.trim()) {
+            performSearch();
+          } else {
+            resultsContainer.innerHTML = `
+              <div class="empty-state">
+                ✅ อ่านไฟล์เรียบร้อยแล้ว <strong>${totalPages} หน้า</strong><br/>
+                พิมพ์ชื่อ นามสกุล หรือเลขประจำตัวผู้สอบในช่องด้านบนเพื่อตรวจสอบได้เลยครับ
+              </div>
+            `;
+          }
+          showToast('โหลดไฟล์ PDF สำเร็จ');
+        }
+      } catch (err) {
+        progressWrap.classList.remove('show');
+        resultsContainer.innerHTML = `
+          <div class="empty-state" style="color:#9f1239;">
+            ไม่สามารถอ่านไฟล์ PDF นี้ได้: ${escapeHtml(err.message)}
+          </div>
+        `;
+      }
+    }
+
+    async function runOcrOnRange(startPage = 1, endPage = 5) {
+      if (!pdfDocInstance || isOcrRunning) return;
+      const total = pdfDocInstance.numPages;
+      const s = Math.max(1, Math.min(total, startPage));
+      const e = Math.max(s, Math.min(total, endPage));
+
+      isOcrRunning = true;
+      ocrBtn.disabled = true;
+      clearFileBtn.disabled = true;
+      progressWrap.classList.add('show');
+      progressFill.style.width = '0%';
+      progressText.textContent = `กำลังเตรียม OCR ภาษาไทย (หน้า ${s}-${e})...`;
+
+      let worker = null;
+      try {
+        worker = await Tesseract.createWorker('tha+eng');
+        for (let p = s; p <= e; p++) {
+          progressText.textContent = `กำลังแปลงภาพและสแกน OCR หน้า ${p}/${e}...`;
+          const page = await pdfDocInstance.getPage(p);
+          const viewport = page.getViewport({ scale: 1.8 });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d');
+          await page.render({ canvasContext: ctx, viewport }).promise;
+
+          const { data } = await worker.recognize(canvas);
+          const lines = (data.text || '')
+            .split(/\r?\n/)
+            .map(x => x.replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+
+          const existingIdx = extractedPages.findIndex(x => x.pageNum === p);
+          const pageObj = { pageNum: p, lines, fullText: lines.join('\n') };
+          if (existingIdx >= 0) extractedPages[existingIdx] = pageObj;
+          else extractedPages.push(pageObj);
+
+          extractedPages.sort((a, b) => a.pageNum - b.pageNum);
+
+          const pct = Math.round(((p - s + 1) / (e - s + 1)) * 100);
+          progressFill.style.width = pct + '%';
+          progressText.textContent = `OCR หน้า ${p}/${e} เสร็จแล้ว (${pct}%)`;
+        }
+
+        const totalLines = extractedPages.reduce((sum, x) => sum + x.lines.length, 0);
+        fileStatusIcon.textContent = totalLines > 0 ? '✅' : '⚠️';
+        fileStatsText.textContent = `${total} หน้า • OCR แล้ว ${extractedPages.length} หน้า (${totalLines.toLocaleString()} บรรทัด)`;
+        ocrNotice.classList.remove('show');
+        showToast(`สแกน OCR หน้า ${s}-${e} เสร็จแล้ว`);
 
         if (searchInput.value.trim()) {
           performSearch();
         } else {
           resultsContainer.innerHTML = `
             <div class="empty-state">
-              ✅ อ่านไฟล์เรียบร้อยแล้ว <strong>${totalPages} หน้า</strong><br/>
-              พิมพ์ชื่อ นามสกุล หรือเลขประจำตัวผู้สอบในช่องด้านบนเพื่อตรวจสอบได้เลยครับ
+              ✅ สแกน OCR แล้ว <strong>${extractedPages.length} หน้า</strong> (${totalLines.toLocaleString()} บรรทัด)<br/>
+              พิมพ์ชื่อ นามสกุล หรือเลขประจำตัวผู้สอบในช่องด้านบนเพื่อค้นหาได้เลยครับ
             </div>
           `;
         }
-        showToast('โหลดไฟล์ PDF สำเร็จ');
       } catch (err) {
-        progressWrap.classList.remove('show');
+        showToast('เกิดข้อผิดพลาดระหว่าง OCR');
         resultsContainer.innerHTML = `
           <div class="empty-state" style="color:#9f1239;">
-            ไม่สามารถอ่านไฟล์ PDF นี้ได้: ${escapeHtml(err.message)}<br/>
-            (หากเป็นไฟล์สแกนที่เป็นรูปภาพล้วน ระบบอ่านข้อความอาจดึงตัวอักษรไม่ได้ครับ)
+            สแกน OCR ไม่สำเร็จ: ${escapeHtml(err.message)}
           </div>
         `;
+      } finally {
+        if (worker) await worker.terminate();
+        progressWrap.classList.remove('show');
+        isOcrRunning = false;
+        ocrBtn.disabled = false;
+        clearFileBtn.disabled = false;
       }
     }
+
+    ocrBtn.addEventListener('click', () => {
+      if (!pdfDocInstance || isOcrRunning) return;
+      const total = pdfDocInstance.numPages;
+      const input = prompt(
+        `ไฟล์นี้มี ${total} หน้า\nต้องการสแกน OCR ช่วงหน้าไหน (เช่น 1-5):`,
+        `1-${Math.min(5, total)}`
+      );
+      if (!input) return;
+      const parts = input.split('-').map(n => parseInt(n.trim(), 10));
+      const a = parts[0];
+      const b = parts.length > 1 ? parts[1] : parts[0];
+      if (!a || isNaN(a)) {
+        showToast('กรุณากรอกเลขหน้าให้ถูกต้อง เช่น 1-5');
+        return;
+      }
+      runOcrOnRange(a, b || a);
+    });
 
     function performSearch() {
       const rawQuery = searchInput.value.trim();
@@ -780,11 +941,19 @@
 
       if (extractedPages.length === 0) {
         statusBanner.classList.remove('show', 'found', 'not-found');
-        resultsContainer.innerHTML = `
-          <div class="empty-state">
-            กรุณาแนบไฟล์ PDF ประกาศผลสอบก่อนเริ่มค้นหาครับ
-          </div>
-        `;
+        if (pdfDocInstance) {
+          resultsContainer.innerHTML = `
+            <div class="empty-state">
+              ยังไม่มีข้อมูลข้อความในไฟล์นี้ — กดปุ่ม <strong>"🔍 สแกน OCR ภาษาไทย"</strong> ด้านบนก่อนค้นหาครับ
+            </div>
+          `;
+        } else {
+          resultsContainer.innerHTML = `
+            <div class="empty-state">
+              กรุณาแนบไฟล์ PDF ประกาศผลสอบก่อนเริ่มค้นหาครับ
+            </div>
+          `;
+        }
         return;
       }
 
@@ -807,25 +976,16 @@
           const line = page.lines[i];
           const normLine = normalizeText(line);
           if (terms.every(t => normLine.includes(t))) {
-            // ดึงบริบทบรรทัดก่อนหน้า/ถัดไปมาเผื่อกรณีข้อมูลคนเดียวกันขึ้นบรรทัดใหม่
-            const contextLines = [];
-            if (i > 0) contextLines.push(page.lines[i - 1]);
-            contextLines.push(line);
-            if (i + 1 < page.lines.length) contextLines.push(page.lines[i + 1]);
-
             matches.push({
               pageNum: page.pageNum,
-              line,
-              context: contextLines.join('\n')
+              line
             });
-
             if (matches.length >= MAX_RESULTS) break;
           }
         }
         if (matches.length >= MAX_RESULTS) break;
       }
 
-      // อัปเดตแบนเนอร์สถานะ พบ / ไม่พบ
       statusBanner.classList.remove('found', 'not-found');
       statusBanner.classList.add('show');
 
@@ -913,8 +1073,11 @@
     clearFileBtn.addEventListener('click', () => {
       extractedPages = [];
       currentFileName = '';
+      pdfDocInstance = null;
       pdfFileInput.value = '';
       fileBar.classList.remove('show');
+      ocrNotice.classList.remove('show');
+      ocrBtn.style.display = 'none';
       statusBanner.classList.remove('show', 'found', 'not-found');
       resultsContainer.innerHTML = `
         <div class="empty-state">
